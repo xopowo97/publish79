@@ -889,8 +889,12 @@ async function saveData() {
         const { error } = await _supabase.from('master_config').upsert({ id: 'config', data: configToSave });
         if (error) throw error;
 
-        // 2. 로컬 백업 (네트워크 불안정 대비)
-        localStorage.setItem('MASTER_DATA', JSON.stringify(MASTER));
+        // 2. 로컬 백업 (네트워크 불안정 대비 — QuotaExceededError 방지를 위해 configToSave만 별도 try-catch 격리)
+        try {
+            localStorage.setItem('MASTER_DATA', JSON.stringify(configToSave));
+        } catch (storageErr) {
+            console.warn("로컬 백업(localStorage) 저장 생략:", storageErr);
+        }
 
         console.log("데이터가 온라인 DB에 안전하게 저장되었습니다.");
         return true;
@@ -1672,6 +1676,8 @@ function showPage(p, isEdit = false) {
         if (document.getElementById('dashboard-section') && !document.getElementById('dashboard-section').classList.contains('hidden')) {
             updateChart();
         }
+        // 정산 화면 재진입 시 최신 DB 값(마감·배송비·세금계산서)을 조용히 동기화
+        syncLatestOrdersFromServer('settlement', true);
     }
 
     if (p === 'system-settings') renderSystemSettings();
@@ -2314,17 +2320,42 @@ function sync() {
     if (rTotal) rTotal.innerText = Math.round(each * qty).toLocaleString();
 }
 
+let productionViewMode = 'kanban'; // 'kanban' | 'archive'
+
 function renderProductionBoard() {
     const board = document.getElementById('kanban-board');
     if (!board) return;
+
+    // [보관함 뷰] 정산 마감 완료 건은 칸반에서 빼고 날짜별 아코디언 보관함에서 확인
+    const archiveEl = document.getElementById('production-archive');
+    const btnKanban = document.getElementById('btn-prod-view-kanban');
+    const btnArchive = document.getElementById('btn-prod-view-archive');
+    const activeCls = ['bg-white', 'text-sky-700', 'shadow-sm'];
+    const inactiveCls = ['text-slate-500'];
+    if (btnKanban && btnArchive) {
+        const kOn = productionViewMode !== 'archive';
+        btnKanban.classList.remove(...(kOn ? inactiveCls : activeCls));
+        btnKanban.classList.add(...(kOn ? activeCls : inactiveCls));
+        btnArchive.classList.remove(...(kOn ? activeCls : inactiveCls));
+        btnArchive.classList.add(...(kOn ? inactiveCls : activeCls));
+    }
+    if (productionViewMode === 'archive') {
+        board.style.display = 'none';
+        if (archiveEl) archiveEl.style.display = '';
+        renderProductionArchive();
+        return;
+    }
+    board.style.display = '';
+    if (archiveEl) archiveEl.style.display = 'none';
 
     const role = sessionStorage.getItem('userRole') || currentUserRole || 'admin';
     const userId = sessionStorage.getItem('userId');
     const myPartner = MASTER.partners.find(p => p.id === userId) || MASTER.partners[0];
 
-    // 출판사 로그인 시 자사 주문만 격리 필터링 (인쇄소/관리자는 전체 주문 관제)
+    // 출판사 로그인 시 자사 주문만 격리 필터링 (인쇄소/관리자는 전체 주문 관제) + 정산 마감 건은 칸반에서 제외(보관함 이동)
     const visibleOrders = MASTER.orders.filter(o => {
         if (o.isDeleted) return false;
+        if (o.isFinalized) return false;
         if (role === 'publisher' && myPartner) {
             if (o.pubName !== myPartner.name) return false;
         }
@@ -2371,11 +2402,18 @@ function renderProductionBoard() {
             if (order.status === '접수대기') {
                 actionHtml = `<button class="k-btn k-btn-primary flex-1" onclick="changeProdStatus('${order.id}', '인쇄/가공중')">인쇄시작</button>`;
             } else if (order.status === '인쇄/가공중') {
-                actionHtml = `<button class="k-btn k-btn-primary flex-1" onclick="changeProdStatus('${order.id}', '포장대기')">가공완료</button>`;
+                actionHtml = `
+                    <button class="k-btn k-btn-outline whitespace-nowrap" onclick="changeProdStatus('${order.id}', '접수대기')">← 접수</button>
+                    <button class="k-btn k-btn-primary flex-1" onclick="changeProdStatus('${order.id}', '포장대기')">가공완료</button>`;
             } else if (order.status === '포장대기') {
-                actionHtml = `<button class="k-btn k-btn-primary flex-1" onclick="promptTracking('${order.id}')">송장입력/배송</button>`;
+                actionHtml = `
+                    <button class="k-btn k-btn-outline whitespace-nowrap" onclick="changeProdStatus('${order.id}', '인쇄/가공중')">← 인쇄</button>
+                    <button class="k-btn k-btn-primary flex-1" onclick="promptTracking('${order.id}')">송장입력/배송</button>`;
+            } else if (order.status === '출고완료' && !order.isFinalized) {
+                actionHtml = `<button class="k-btn k-btn-outline flex-1" onclick="changeProdStatus('${order.id}', '포장대기', '이 주문을 포장대기 단계로 되돌리시겠습니까?')">← 포장대기</button>`;
             } else if (order.status === '작업보류') {
                 actionHtml = `
+                    <button class="k-btn k-btn-outline flex-1 whitespace-nowrap" onclick="changeProdStatus('${order.id}', '접수대기')">← 접수복구</button>
                     ${role === 'admin' ? `
                     <button class="bg-rose-50 text-rose-600 p-2 rounded-lg hover:bg-rose-100 transition-all border border-rose-100 flex items-center justify-center gap-1 text-xs font-bold flex-1" onclick="trashOrder('${order.id}')">
                         <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"></path><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"></path><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"></path><line x1="10" y1="11" x2="10" y2="17"></line><line x1="14" y1="11" x2="14" y2="17"></line></svg>
@@ -2431,21 +2469,112 @@ function renderProductionBoard() {
     if (window.lucide) lucide.createIcons();
 }
 
-async function changeProdStatus(id, newStatus) {
-    const order = MASTER.orders.find(o => o.id === id);
-    if (!order) return;
-    order.status = newStatus;
+function setProductionView(mode) {
+    productionViewMode = (mode === 'archive') ? 'archive' : 'kanban';
+    renderProductionBoard();
+}
 
-    // [중요] Supabase DB에 상태 업데이트 반영
-    const { error } = await _supabase.from('orders').update({ status: newStatus }).eq('id', id);
-    if (error) {
-        console.error("DB 상태 업데이트 실패:", error);
-        alert("상태 변경 저장 중 오류가 발생했습니다.");
-        return; // 오류 시 중단
+// 보관함 그룹 날짜(YYYY-MM-DD) 기준: finalizedAt || shippedAt || date || created_at
+function getProductionArchiveDateKey(o) {
+    const cands = [o.data && o.data.finalizedAt, o.data && o.data.shippedAt, o.date, o.created_at];
+    for (const c of cands) {
+        if (!c) continue;
+        const s = String(c);
+        const m = s.match(/(\d{4})[-./](\d{1,2})[-./](\d{1,2})/);
+        if (m) return `${m[1]}-${String(m[2]).padStart(2, '0')}-${String(m[3]).padStart(2, '0')}`;
+        const d = new Date(s);
+        if (!isNaN(d.getTime())) return d.toISOString().slice(0, 10);
+    }
+    return '날짜 미상';
+}
+
+function renderProductionArchive() {
+    const listEl = document.getElementById('production-archive-list');
+    if (!listEl) return;
+    const countEl = document.getElementById('production-archive-count');
+    const searchEl = document.getElementById('production-archive-search');
+    const q = (searchEl ? searchEl.value : '').trim().toLowerCase();
+
+    const role = sessionStorage.getItem('userRole') || currentUserRole || 'admin';
+    const userId = sessionStorage.getItem('userId');
+    const myPartner = MASTER.partners.find(p => p.id === userId) || MASTER.partners[0];
+
+    const archived = MASTER.orders.filter(o => {
+        if (o.isDeleted || !o.isFinalized) return false;
+        if (role === 'publisher' && myPartner && o.pubName !== myPartner.name) return false;
+        if (q) {
+            const hay = `${o.pubName || ''} ${o.bookTitle || ''}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+        }
+        return true;
+    });
+
+    const groups = {};
+    archived.forEach(o => {
+        const key = getProductionArchiveDateKey(o);
+        (groups[key] = groups[key] || []).push(o);
+    });
+    const keys = Object.keys(groups).sort((a, b) => b.localeCompare(a));
+
+    if (countEl) countEl.textContent = `총 ${archived.length}건`;
+
+    if (keys.length === 0) {
+        listEl.innerHTML = `<div class="text-center text-slate-400 font-bold py-16 bg-white rounded-2xl border border-slate-200">${q ? '검색 결과가 없습니다.' : '정산 마감된 완료 작업이 아직 없습니다.'}</div>`;
+        return;
     }
 
-    saveMasterDataSilent();
-    renderProductionBoard();
+    listEl.innerHTML = keys.map((key, idx) => {
+        const orders = groups[key];
+        const open = (q || idx === 0) ? 'open' : '';
+        const cards = orders.map(o => `
+            <div class="bg-white p-4 rounded-xl shadow-sm border border-slate-200 hover:shadow-md transition-all cursor-pointer" onclick="openOrderDetails('${o.id}')">
+                <div class="flex justify-between items-start mb-2">
+                    <div class="text-[10px] font-black text-slate-400">ID: ${String(o.id).slice(-6)}</div>
+                    <div class="text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-50 text-slate-500 border border-slate-100">${o.mode === 'sheet' ? '낱장' : '연속지'}</div>
+                </div>
+                <div class="font-black text-slate-800 text-sm mb-1 leading-tight line-clamp-2">${o.bookTitle || ''}</div>
+                <div class="text-[11px] font-bold text-slate-500">${o.pubName || ''} / ${o.qty}부</div>
+            </div>`).join('');
+        return `
+            <details ${open} class="bg-slate-50 rounded-2xl border border-slate-200">
+                <summary class="cursor-pointer select-none px-5 py-3 flex items-center justify-between font-black text-slate-700 text-sm">
+                    <span>📅 ${key}</span>
+                    <span class="text-[10px] font-bold text-slate-500 bg-white px-2.5 py-1 rounded-full border border-slate-200/70">${orders.length}건</span>
+                </summary>
+                <div class="p-4 grid gap-3" style="grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));">${cards}</div>
+            </details>`;
+    }).join('');
+}
+
+const prodStatusPendingIds = new Set();
+
+async function changeProdStatus(id, newStatus, confirmMsg) {
+    if (prodStatusPendingIds.has(id)) return; // 더블클릭 2단계 점프 원천 차단
+    const order = MASTER.orders.find(o => o.id === id);
+    if (!order || order.status === newStatus) return;
+
+    if (confirmMsg && !confirm(confirmMsg)) return;
+
+    prodStatusPendingIds.add(id);
+    const prevStatus = order.status;
+    order.status = newStatus;
+
+    try {
+        // [중요] Supabase DB에 상태 업데이트 반영
+        const { error } = await _supabase.from('orders').update({ status: newStatus }).eq('id', id);
+        if (error) {
+            order.status = prevStatus;
+            renderProductionBoard();
+            console.error("DB 상태 업데이트 실패:", error);
+            alert("상태 변경 저장 중 오류가 발생했습니다.");
+            return; // 오류 시 중단
+        }
+
+        saveMasterDataSilent();
+        renderProductionBoard();
+    } finally {
+        setTimeout(() => prodStatusPendingIds.delete(id), 700);
+    }
 }
 
 function promptTracking(id) {
@@ -2593,6 +2722,7 @@ async function saveTrackingNumbers(id) {
     if (!order.data) order.data = {};
     order.data.shippingCost = totalShippingCost;
     order.data.finalTotalPrice = order.finalTotalPrice;
+    if (!order.data.shippedAt) order.data.shippedAt = new Date().toISOString();
 
     // [중요] Supabase DB에 배송정보 및 상태 업데이트 반영
     // (shippingCost, finalTotalPrice 컬럼 대신 data 컬럼 활용)
@@ -4465,7 +4595,7 @@ function liveFilterTable() {
 }
 
 // 실시간 Supabase 주문 데이터 동기화 공통 함수 (with 로딩 애니메이션 피드백)
-async function syncLatestOrdersFromServer(targetPage) {
+async function syncLatestOrdersFromServer(targetPage, silent = false) {
     let btn = null;
     let icon = null;
     
@@ -4477,6 +4607,12 @@ async function syncLatestOrdersFromServer(targetPage) {
         // 생산진행(칸반) 탭 새로고침 버튼
         btn = document.querySelector('.btn-refresh-kanban');
         if (btn) icon = btn.querySelector('svg') || btn.querySelector('i');
+    }
+    
+    // 조용한(백그라운드) 동기화 모드: 버튼 스핀·토스트 없이 데이터만 재조회
+    if (silent) {
+        btn = null;
+        icon = null;
     }
     
     // 회전 애니메이션 클래스 동적 부여, 강제 스핀 스타일 주입 및 버튼 비활성화
@@ -4507,7 +4643,13 @@ async function syncLatestOrdersFromServer(targetPage) {
                     status: o.status || '접수대기',
                     date: o.date || '',
                     isDeleted: o.isDeleted || false,
-                    isFinalized: o.isFinalized || false,
+                    isFinalized: parsedData.isFinalized !== undefined ? !!parsedData.isFinalized : (o.isFinalized || false),
+                    shippingCost: parsedData.shippingCost !== undefined ? parsedData.shippingCost : o.shippingCost,
+                    finalTotalPrice: parsedData.finalTotalPrice !== undefined ? parsedData.finalTotalPrice : o.finalTotalPrice,
+                    taxInvoiceStatus: parsedData.taxInvoiceStatus !== undefined ? parsedData.taxInvoiceStatus : o.taxInvoiceStatus,
+                    taxInvoiceRequestedAt: parsedData.taxInvoiceRequestedAt !== undefined ? parsedData.taxInvoiceRequestedAt : o.taxInvoiceRequestedAt,
+                    taxInvoiceRequestedBy: parsedData.taxInvoiceRequestedBy !== undefined ? parsedData.taxInvoiceRequestedBy : o.taxInvoiceRequestedBy,
+                    taxInvoiceEmail: parsedData.taxInvoiceEmail !== undefined ? parsedData.taxInvoiceEmail : o.taxInvoiceEmail,
                     unitPrice: o.unitPrice || 0,
                     totalPrice: o.totalPrice || 0,
                     managerName: o.managerName || parsedData['ord-manager-name'] || '',
@@ -4531,11 +4673,11 @@ async function syncLatestOrdersFromServer(targetPage) {
             renderProductionBoard();
         }
         
-        showCustomToast("🔄 최신 데이터가 실시간 동기화되었습니다!");
+        if (!silent) showCustomToast("🔄 최신 데이터가 실시간 동기화되었습니다!");
         
     } catch(err) {
         console.error("실시간 동기화 실패:", err);
-        showCustomToast("❌ 서버 연결 오류로 실시간 동기화에 실패했습니다.", 'error');
+        if (!silent) showCustomToast("❌ 서버 연결 오류로 실시간 동기화에 실패했습니다.", 'error');
     } finally {
         setTimeout(() => {
             // [완치] finally 리셋 타이밍에 실시간으로 현재 DOM에 있는 최신 엘리먼트를 다시 조회(Refetch)하여 중지 처리
@@ -5247,21 +5389,40 @@ function deleteOrder(id) {
     }
 }
 
-function executeMonthlyClosing() {
+async function executeMonthlyClosing() {
     const filtered = getFilteredOrders();
     if (filtered.length === 0) return alert("마감할 주문 내역이 없습니다.");
 
     if (!confirm(`조회된 ${filtered.length}건의 데이터를 마감하고 확정하시겠습니까?\n마감 후에는 주문 수정 및 삭제가 불가능합니다.`)) return;
 
-    // 조회된 주문들 모두 확정 상태로 변경 및 Supabase orders data 컬럼 동기화
-    filtered.forEach(o => {
+    // 조회된 주문들 모두 확정 상태로 변경 및 Supabase orders data 컬럼 동기화 (DB 저장 완료를 확인한 뒤 완료 안내)
+    const results = await Promise.all(filtered.map(async o => {
+        const prev = {
+            isFinalized: o.isFinalized,
+            dataIsFinalized: o.data ? o.data.isFinalized : undefined,
+            dataFinalizedAt: o.data ? o.data.finalizedAt : undefined
+        };
         o.isFinalized = true;
         o.data = o.data || {};
         o.data.isFinalized = true;
-        _supabase.from('orders').update({ data: o.data }).eq('id', o.id).then(({ error }) => {
-            if (error) console.warn("주문 마감 상태 DB 저장 경고:", error);
+        if (!o.data.finalizedAt) o.data.finalizedAt = new Date().toISOString();
+        const { error } = await _supabase.from('orders').update({ data: o.data }).eq('id', o.id);
+        if (error) console.warn("주문 마감 상태 DB 저장 경고:", error);
+        return { order: o, prev, error };
+    }));
+
+    const failed = results.filter(r => r.error);
+    if (failed.length > 0) {
+        failed.forEach(r => {
+            r.order.isFinalized = r.prev.isFinalized;
+            if (r.prev.dataIsFinalized === undefined) delete r.order.data.isFinalized;
+            else r.order.data.isFinalized = r.prev.dataIsFinalized;
+            if (r.prev.dataFinalizedAt === undefined) delete r.order.data.finalizedAt;
+            else r.order.data.finalizedAt = r.prev.dataFinalizedAt;
         });
-    });
+        renderSettlementTable();
+        return alert(`❌ ${failed.length}건의 마감 저장에 실패했습니다. 네트워크 상태를 확인한 뒤 다시 시도해주세요.`);
+    }
 
     const count = document.getElementById('stat-count')?.innerText || '0';
     const total = document.getElementById('stat-total')?.innerText || '0';
@@ -5271,40 +5432,69 @@ function executeMonthlyClosing() {
     renderSettlementTable();
 }
 
-function executeMonthlyReopen() {
+async function executeMonthlyReopen() {
     const filtered = getFilteredOrders();
     if (filtered.length === 0) return alert("해제할 주문 내역이 없습니다.");
 
     if (!confirm(`조회된 ${filtered.length}건의 정산 마감을 해제하시겠습니까?\n해제 후에는 출판사 및 어드민에서 주문 사양 수정과 삭제가 다시 가능해집니다.`)) return;
 
-    filtered.forEach(o => {
+    const results = await Promise.all(filtered.map(async o => {
+        const prev = {
+            isFinalized: o.isFinalized,
+            taxInvoiceStatus: o.taxInvoiceStatus,
+            data: { ...(o.data || {}) }
+        };
+
         o.isFinalized = false;
         o.taxInvoiceStatus = 'none';
         o.data = o.data || {};
         o.data.isFinalized = false;
+        delete o.data.finalizedAt;
         delete o.data.taxInvoiceStatus;
         delete o.data.taxInvoiceRequestedAt;
         delete o.data.taxInvoiceRequestedBy;
         delete o.data.taxInvoiceEmail;
 
-        _supabase.from('orders').update({ data: o.data }).eq('id', o.id).then(({ error }) => {
-            if (error) console.warn("주문 마감 해제 DB 저장 경고:", error);
+        const { error } = await _supabase.from('orders').update({ data: o.data }).eq('id', o.id);
+        if (error) console.warn("주문 마감 해제 DB 저장 경고:", error);
+        return { order: o, prev, error };
+    }));
+
+    const failed = results.filter(r => r.error);
+    if (failed.length > 0) {
+        failed.forEach(r => {
+            r.order.isFinalized = r.prev.isFinalized;
+            r.order.taxInvoiceStatus = r.prev.taxInvoiceStatus;
+            r.order.data = r.prev.data;
         });
-    });
+        renderSettlementTable();
+        return alert(`❌ ${failed.length}건의 마감 해제 저장에 실패했습니다. 네트워크 상태를 확인한 뒤 다시 시도해주세요.`);
+    }
 
     saveMasterDataSilent();
     renderSettlementTable();
     alert(`[마감 해제 완료] 총 ${filtered.length}건의 정산 마감이 안전하게 해제되었습니다.`);
 }
 
-function toggleOrderFinalize(id) {
+async function toggleOrderFinalize(id) {
     const order = MASTER.orders.find(o => o.id === id);
     if (!order) return;
+
+    const prev = {
+        isFinalized: order.isFinalized,
+        taxInvoiceStatus: order.taxInvoiceStatus,
+        data: { ...(order.data || {}) }
+    };
 
     const willFinalize = !order.isFinalized;
     order.isFinalized = willFinalize;
     order.data = order.data || {};
     order.data.isFinalized = willFinalize;
+    if (willFinalize) {
+        if (!order.data.finalizedAt) order.data.finalizedAt = new Date().toISOString();
+    } else {
+        delete order.data.finalizedAt;
+    }
 
     if (!willFinalize) {
         order.taxInvoiceStatus = 'none';
@@ -5314,9 +5504,15 @@ function toggleOrderFinalize(id) {
         delete order.data.taxInvoiceEmail;
     }
 
-    _supabase.from('orders').update({ data: order.data }).eq('id', id).then(({ error }) => {
-        if (error) console.warn("단건 마감 토글 DB 저장 경고:", error);
-    });
+    const { error } = await _supabase.from('orders').update({ data: order.data }).eq('id', id);
+    if (error) {
+        console.warn("단건 마감 토글 DB 저장 경고:", error);
+        order.isFinalized = prev.isFinalized;
+        order.taxInvoiceStatus = prev.taxInvoiceStatus;
+        order.data = prev.data;
+        renderSettlementTable();
+        return alert('❌ 마감 상태 저장에 실패했습니다. 네트워크 상태를 확인한 뒤 다시 시도해주세요.');
+    }
 
     saveMasterDataSilent();
     renderSettlementTable();
@@ -5751,8 +5947,13 @@ async function savePartnerData() {
     const mgrRows = document.querySelectorAll('#managerTable tbody tr');
     const managers = Array.from(mgrRows).map(row => {
         const inputs = row.querySelectorAll('input');
-        return { name: inputs[0].value, dept: inputs[1].value, tel: inputs[2].value, email: inputs[3].value };
-    });
+        return {
+            name: (inputs[0]?.value || '').trim(),
+            dept: (inputs[1]?.value || '').trim(),
+            tel: (inputs[2]?.value || '').trim(),
+            email: (inputs[3]?.value || '').trim()
+        };
+    }).filter(m => m.name || m.dept || m.tel || m.email);
 
     const partnerData = {
         id: id,
