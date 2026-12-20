@@ -464,6 +464,7 @@ function enterApp(role, userId, profile = null) {
     window.currentUserRole = role;
     sessionStorage.setItem('isLoggedIn', 'true');
     sessionStorage.setItem('userRole', role);
+    sessionStorage.removeItem('promoNotified');
     if (userId) sessionStorage.setItem('userId', userId);
 
     if (profile) {
@@ -519,6 +520,10 @@ function enterApp(role, userId, profile = null) {
             if (appContainer) appContainer.classList.remove('hidden');
             if (typeof switchRole === 'function') switchRole(role);
             if (typeof renderAll === 'function') renderAll();
+            // 출판사 로그인 시 프로모션 D-Day 안내 (관리자는 initMaster 완료 후 안내)
+            if (role === 'publisher' && typeof checkAndShowPromoNotification === 'function') {
+                setTimeout(() => checkAndShowPromoNotification(role), 800);
+            }
         } catch (e) {
             console.warn('[enterApp] 초기 화면 전환 중 오류 (무시됨):', e.message);
         } finally {
@@ -717,8 +722,13 @@ async function initMaster() {
                 }
             });
 
-            if (configData.partnerTaxEmails) {
-                MASTER.partnerTaxEmails = configData.partnerTaxEmails;
+            const loadedTaxEmails = d.partnerTaxEmails || configData.partnerTaxEmails;
+            if (loadedTaxEmails) {
+                MASTER.partnerTaxEmails = loadedTaxEmails;
+            }
+            const loadedPromos = d.partnerPromos || configData.partnerPromos;
+            if (loadedPromos) {
+                MASTER.partnerPromos = loadedPromos;
             }
 
             if (needsHealing) {
@@ -815,6 +825,10 @@ async function initMaster() {
         console.log("온라인 DB 데이터 동기화 완료");
         ensureGradeData();
         renderAll();
+        if (sessionStorage.getItem('isLoggedIn') === 'true' && typeof checkAndShowPromoNotification === 'function') {
+            const curRole = sessionStorage.getItem('userRole') || '';
+            setTimeout(() => checkAndShowPromoNotification(curRole), 600);
+        }
 
     } catch (e) {
         console.error("Critical DB Error:", e);
@@ -877,7 +891,8 @@ async function saveData() {
             faceInsert: MASTER.faceInsert,
             customGroups: MASTER.customGroups,
             auth: MASTER.auth,
-            partnerTaxEmails: MASTER.partnerTaxEmails || {}
+            partnerTaxEmails: MASTER.partnerTaxEmails || {},
+            partnerPromos: MASTER.partnerPromos || {}
             // products는 별도 테이블로 관리하므로 config에서는 제외 (동기화 이슈 방지)
         };
 
@@ -2389,8 +2404,275 @@ function sync() {
 
     const rEach = document.getElementById('r-each');
     const rTotal = document.getElementById('r-total');
+    const finalTotal = Math.round(each * qty);
     if (rEach) rEach.innerText = Math.round(each).toLocaleString();
-    if (rTotal) rTotal.innerText = Math.round(each * qty).toLocaleString();
+    if (rTotal) rTotal.innerText = finalTotal.toLocaleString();
+
+    // [화면 표시 전용] 프로모션 등급 정상가 vs 할인가 비교 배너 (정산/저장 수식 무변경)
+    const promoBox = document.getElementById('promo-compare-box');
+    if (promoBox) {
+        const isPromoGrade = String(MASTER.currentGrade || '').includes('프로모션');
+        if (isPromoGrade && finalTotal > 0) {
+            let normalTotal = 0;
+            let badgeText = '';
+            if (mode === 'sheet') {
+                normalTotal = Math.round(finalTotal / 0.8);
+                const saved = normalTotal - finalTotal;
+                badgeText = `🎉 디지털 낱장 특별 할인가 (-${saved.toLocaleString()}원 / 20% 혜택)`;
+            } else {
+                const normalEach = calcNormalGradeRollEach(qty, tp, cp, bp, specName, innerPrint, isSingleSided);
+                normalTotal = Math.round(normalEach * qty);
+                if (normalTotal > finalTotal) {
+                    const saved = normalTotal - finalTotal;
+                    badgeText = `🎉 첫 거래 20% 프로모션 (-${saved.toLocaleString()}원 할인)`;
+                }
+            }
+            if (normalTotal > finalTotal) {
+                promoBox.innerHTML = `
+                    <div class="inline-flex flex-wrap items-center justify-end gap-2">
+                        <span class="text-xs sm:text-sm text-slate-400 line-through font-bold">정상가 ₩ ${normalTotal.toLocaleString()}원</span>
+                        <span class="text-[11px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 px-2 py-0.5 rounded-full">${badgeText}</span>
+                    </div>
+                `;
+                promoBox.classList.remove('hidden');
+            } else {
+                promoBox.innerHTML = '';
+                promoBox.classList.add('hidden');
+            }
+        } else {
+            promoBox.innerHTML = '';
+            promoBox.classList.add('hidden');
+        }
+    }
+}
+
+// [화면 표시 전용] 일반등급(표준) 기준 연속지 권당 단가 계산 헬퍼 (정산 수식 무변경)
+function calcNormalGradeRollEach(qty, tp, cp, bp, specName, innerPrint, isSingleSided) {
+    const stdData = MASTER.pricesByGrade && MASTER.pricesByGrade['일반등급(표준)'];
+    if (!stdData || !stdData.rollSpecs) return 0;
+    const spec = stdData.rollSpecs.find(r => r.n === specName);
+    if (!spec || !spec.ivs || spec.ivs.length === 0) return 0;
+
+    let bracket = spec.ivs.find(v => qty >= v.s && qty <= v.e) || spec.ivs[spec.ivs.length - 1];
+    if (specName.includes('사용자규격') || specName.includes('변형')) {
+        const customSize = document.getElementById('ord-custom-size')?.value || '';
+        const [w] = customSize.split(/x|\*/i).map(Number);
+        if (w && !isNaN(w)) {
+            const fallbackSpec = (w <= 152)
+                ? (stdData.rollSpecs.find(s => s.n.includes('신국판')) || spec)
+                : (stdData.rollSpecs.find(s => s.n.includes('크라운판')) || spec);
+            if (fallbackSpec && fallbackSpec.ivs && fallbackSpec.ivs.length > 0) {
+                bracket = fallbackSpec.ivs.find(v => qty >= v.s && qty <= v.e) || fallbackSpec.ivs[fallbackSpec.ivs.length - 1];
+            }
+        }
+    }
+
+    let nEach = 0;
+    const isAllColor = innerPrint.includes('컬러') && !innerPrint.includes('부분컬러');
+    const isAllBw = innerPrint.includes('흑백') && !innerPrint.includes('부분컬러');
+    let innerPrintCost = isAllColor ? (tp * (bracket.cl || 0))
+        : (isAllBw ? (tp * (bracket.bw || 0)) : ((bp * (bracket.bw || 0)) + (cp * (bracket.cl || 0))));
+
+    if (isSingleSided) {
+        innerPrintCost = innerPrintCost / 2;
+        const singleCommon = ((stdData.commons || []).find(c => c.n && c.n.includes('단면할증')) || { v: 0 }).v;
+        nEach += (tp / 2) * singleCommon;
+    }
+    nEach += innerPrintCost;
+
+    const innerPaper = document.getElementById('ord-inner')?.value || '';
+    if (innerPaper.includes('100g') || innerPaper.includes('120g')) {
+        const paperKey = '용지할증_' + innerPaper;
+        const surchargeRate = (stdData.rollCommons && stdData.rollCommons[paperKey] !== undefined) ? stdData.rollCommons[paperKey] : 0;
+        if (surchargeRate > 0) nEach += tp * surchargeRate;
+    }
+
+    const wingVal = document.getElementById('ord-wing')?.value || '';
+    const isNoWingCover = (wingVal === '없음' || wingVal.includes('입고') || wingVal.includes('사입'));
+    nEach += isNoWingCover ? 0 : ((wingVal === '날개 있음') ? (bracket.wo || 0) : (bracket.wx || 0));
+
+    const groupMap = {
+        'ord-printing': '표지인쇄',
+        'ord-coating': '코팅방식',
+        'ord-wing': '표지날개',
+        'ord-binding': '제본방식',
+        'ord-inner-print': '내지인쇄'
+    };
+    Object.keys(groupMap).forEach(id => {
+        const val = document.getElementById(id)?.value;
+        const storageKey = groupMap[id] + '_' + val;
+        if (val && val !== '선택 안함' && stdData.rollCommons && stdData.rollCommons[storageKey] !== undefined) {
+            nEach += stdData.rollCommons[storageKey];
+        }
+    });
+
+    (MASTER.customGroups || []).forEach(group => {
+        const val = document.getElementById(`ord-custom-${group.name}`)?.value;
+        const storageKey = group.name + '_' + val;
+        if (val && val !== '선택 안함' && stdData.rollCommons && stdData.rollCommons[storageKey] !== undefined) {
+            let cost = stdData.rollCommons[storageKey];
+            if (group.type === 'page') cost = cost * tp;
+            else if (group.type === 'sheet') cost = cost * (tp / 2);
+            nEach += cost;
+        }
+    });
+
+    const facePaper = document.getElementById('ord-face')?.value;
+    const faceInsert = document.getElementById('ord-face-insert')?.value;
+    if (facePaper && facePaper !== '없음' && faceInsert && faceInsert !== '없음') {
+        let multiplier = faceInsert.includes('4P') ? 4 : (faceInsert.includes('8P') ? 8 : 0);
+        let faceUnitPrice = 0;
+        if (stdData.rollCommons) {
+            const rollKey = Object.keys(stdData.rollCommons).find(k => k.includes('면지'));
+            if (rollKey !== undefined && stdData.rollCommons[rollKey] > 0) faceUnitPrice = stdData.rollCommons[rollKey];
+        }
+        if (!faceUnitPrice) {
+            const commonItem = (stdData.commons || []).find(c => c.n && c.n.includes('면지'));
+            if (commonItem && commonItem.v > 0) faceUnitPrice = commonItem.v;
+        }
+        nEach += faceUnitPrice * multiplier;
+    }
+
+    return nEach;
+}
+
+// 프로모션 만료일까지 남은 일수 계산 (로컬 자정 기준)
+function getPromoDaysLeft(endDateStr) {
+    if (!endDateStr) return null;
+    const parts = String(endDateStr).split('-').map(Number);
+    if (parts.length !== 3 || parts.some(isNaN)) return null;
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const endDay = new Date(parts[0], parts[1] - 1, parts[2]);
+    return Math.round((endDay - today) / (1000 * 60 * 60 * 24));
+}
+
+function togglePromoDateBox() {
+    const gradeEl = document.getElementById('gradeSearch');
+    const box = document.getElementById('partner-promo-container');
+    if (!gradeEl || !box) return;
+    if (String(gradeEl.value || '').includes('프로모션')) {
+        box.classList.remove('hidden');
+    } else {
+        box.classList.add('hidden');
+    }
+}
+
+function setPromo30Days() {
+    const now = new Date();
+    const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 30);
+    const fmt = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const startEl = document.getElementById('u_promoStart');
+    const endEl = document.getElementById('u_promoEnd');
+    if (startEl) startEl.value = fmt(now);
+    if (endEl) endEl.value = fmt(end);
+}
+
+// 프로모션 전용 깔끔한 모달 팝업 (기존 alert와 충돌 방지, erp.html 무변경)
+function showPromoPopupModal(title, bodyHtml, isWarning = false) {
+    const existing = document.getElementById('promo-dday-modal');
+    if (existing) existing.remove();
+
+    const accentBg = isWarning ? '#fef2f2' : '#f0fdf4';
+    const accentBorder = isWarning ? '#fecaca' : '#bbf7d0';
+    const accentText = isWarning ? '#b91c1c' : '#15803d';
+    const btnBg = isWarning ? '#dc2626' : '#16a34a';
+
+    const modal = document.createElement('div');
+    modal.id = 'promo-dday-modal';
+    modal.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(15,23,42,0.55);display:flex;align-items:center;justify-content:center;padding:16px;';
+    modal.innerHTML = `
+        <div style="background:#fff;border-radius:18px;max-width:440px;width:100%;overflow:hidden;box-shadow:0 25px 50px -12px rgba(0,0,0,0.35);border:1px solid #e2e8f0;font-family:inherit;">
+            <div style="background:${accentBg};border-bottom:1px solid ${accentBorder};padding:18px 22px;display:flex;align-items:center;justify-content:space-between;">
+                <div style="font-size:15px;font-weight:900;color:${accentText};">${title}</div>
+                <button type="button" onclick="document.getElementById('promo-dday-modal')?.remove()" style="border:none;background:none;font-size:18px;color:#64748b;cursor:pointer;line-height:1;">×</button>
+            </div>
+            <div style="padding:20px 22px;font-size:13.5px;line-height:1.65;color:#334155;">
+                ${bodyHtml}
+            </div>
+            <div style="padding:0 22px 18px;text-align:right;">
+                <button type="button" onclick="document.getElementById('promo-dday-modal')?.remove()" style="background:${btnBg};color:#fff;border:none;border-radius:10px;padding:9px 22px;font-size:13px;font-weight:800;cursor:pointer;">확인</button>
+            </div>
+        </div>
+    `;
+    document.body.appendChild(modal);
+}
+
+// 출판사 로그인 D-Day 팝업 & 관리자 로그인 만료 알림 (로그인당 1회)
+async function checkAndShowPromoNotification(role) {
+    if (!role || sessionStorage.getItem('promoNotified') === 'true') return;
+
+    // 최신 partnerPromos가 메모리에 없으면 온라인 DB에서 1회 직접 조회
+    if (!MASTER.partnerPromos || Object.keys(MASTER.partnerPromos).length === 0) {
+        try {
+            const { data: cfg } = await _supabase.from('master_config').select('data').eq('id', 'config').maybeSingle();
+            const loaded = cfg?.data?.partnerPromos || cfg?.partnerPromos;
+            if (loaded) MASTER.partnerPromos = loaded;
+        } catch (e) {
+            console.warn("프로모션 기간 DB 조회 생략:", e);
+        }
+    }
+
+    const promos = MASTER.partnerPromos || {};
+
+    if (role === 'publisher') {
+        const userId = sessionStorage.getItem('userId');
+        const profile = (MASTER.partners || []).find(p => p.id === userId || p.name === userId)
+            || JSON.parse(sessionStorage.getItem('userProfile') || 'null');
+        if (!profile || !String(profile.grade || '').includes('프로모션')) return;
+
+        const promoInfo = promos[profile.id] || promos[userId];
+        if (!promoInfo || !promoInfo.endDate) return;
+
+        const daysLeft = getPromoDaysLeft(promoInfo.endDate);
+        if (daysLeft === null) return;
+
+        sessionStorage.setItem('promoNotified', 'true');
+        const pubName = profile.name || sessionStorage.getItem('userPubName') || '출판사';
+        if (daysLeft > 0) {
+            showPromoPopupModal(
+                '🎉 첫 거래 20% 프로모션 적용 중!',
+                `<p style="margin:0 0 10px;"><strong>${pubName}</strong>님의 프로모션 기간이 <strong style="color:#16a34a;font-size:16px;">${daysLeft}일</strong> 남았습니다.</p>
+                 <p style="margin:0 0 8px;font-size:12.5px;color:#64748b;">적용 만료일: <strong>${promoInfo.endDate}</strong></p>
+                 <p style="margin:0;font-size:12.5px;color:#475569;">※ 기간 내 도서 종수 제한 없이 20% 특별 할인가가 자동 적용됩니다.</p>`,
+                false
+            );
+        } else if (daysLeft === 0) {
+            showPromoPopupModal(
+                '🎉 프로모션 오늘 마감 안내',
+                `<p style="margin:0 0 10px;"><strong>${pubName}</strong>님의 첫 거래 20% 프로모션이 <strong>오늘(${promoInfo.endDate})</strong> 마감됩니다!</p>
+                 <p style="margin:0;font-size:12.5px;color:#475569;">오늘까지 도서 종수 제한 없이 20% 할인이 적용됩니다.</p>`,
+                false
+            );
+        } else {
+            showPromoPopupModal(
+                '📢 첫 거래 30일 프로모션 종료 안내',
+                `<p style="margin:0 0 10px;"><strong>${pubName}</strong>님의 첫 거래 30일 프로모션 기간이 종료되었습니다. (만료일: ${promoInfo.endDate})</p>
+                 <p style="margin:0;font-size:12.5px;color:#475569;">※ 50부 미만 <strong>디지털 낱장 인쇄는 상시 특별 할인가</strong>로 계속 이용 가능하며, 연속지 단가 및 연장 문의는 담당자(010-6426-5623)에게 연락해 주세요.</p>`,
+                true
+            );
+        }
+    } else if (role === 'admin') {
+        const expired = (MASTER.partners || []).filter(p => {
+            if (!String(p.grade || '').includes('프로모션')) return false;
+            const info = promos[p.id];
+            if (!info || !info.endDate) return false;
+            const daysLeft = getPromoDaysLeft(info.endDate);
+            return daysLeft !== null && daysLeft < 0;
+        });
+
+        if (expired.length > 0) {
+            sessionStorage.setItem('promoNotified', 'true');
+            const listHtml = expired.map(p => `<li style="margin-bottom:4px;"><strong>${p.name}</strong> (만료일: ${promos[p.id].endDate})</li>`).join('');
+            showPromoPopupModal(
+                `⚠️ 프로모션 만료 출판사 알림 (${expired.length}건)`,
+                `<p style="margin:0 0 10px;">프로모션 기간(30일)이 만료된 출판사가 있습니다.</p>
+                 <ul style="margin:0 0 12px;padding-left:18px;color:#b91c1c;">${listHtml}</ul>
+                 <p style="margin:0;font-size:12.5px;color:#475569;">[파트너사 관리]에서 일반등급(표준)으로 전환하거나 만료일을 연장해 주세요.</p>`,
+                true
+            );
+        }
+    }
 }
 
 let productionViewMode = 'kanban'; // 'kanban' | 'archive'
@@ -5833,17 +6115,31 @@ function renderPartners() {
         if (adminContainer) adminContainer.style.gridTemplateColumns = '350px 1fr';
     }
 
-    listContainer.innerHTML = pageItems.map(p => `
+    listContainer.innerHTML = pageItems.map(p => {
+        let promoBadge = '';
+        if (String(p.grade || '').includes('프로모션')) {
+            const pInfo = (MASTER.partnerPromos || {})[p.id];
+            if (pInfo && pInfo.endDate) {
+                const dLeft = getPromoDaysLeft(pInfo.endDate);
+                if (dLeft !== null) {
+                    promoBadge = dLeft >= 0
+                        ? `<span style="background:#dcfce7;color:#15803d;font-size:10px;padding:1px 6px;border-radius:999px;font-weight:800;margin-left:4px;">D-${dLeft}</span>`
+                        : `<span style="background:#fee2e2;color:#b91c1c;font-size:10px;padding:1px 6px;border-radius:999px;font-weight:800;margin-left:4px;">만료됨</span>`;
+                }
+            }
+        }
+        return `
         <div class="partner-item ${p.id === (document.getElementById('u_id').value) ? 'active' : ''}" data-id="${p.id}" onclick="selectPartner('${p.id}')">
             <div class="name">
-                ${p.name} <span class="badge-partner">${p.grade}</span>
+                ${p.name} <span class="badge-partner">${p.grade}</span>${promoBadge}
             </div>
             <div class="info">ID: ${p.id} | 담당자: ${(p.managers || []).length}명</div>
             <div class="btn-del-partner" onclick="deletePartner('${p.id}', event)">
                 <i data-lucide="trash-2" class="w-4 h-4"></i>
             </div>
         </div>
-    `).join('');
+    `;
+    }).join('');
 
     // 페이지네이션 번호 생성
     if (paginationContainer) {
@@ -5893,6 +6189,9 @@ function clearPartnerFields() {
     document.getElementById('u_name').value = '';
     document.getElementById('gradeSearch').value = '일반등급(표준)';
     document.getElementById('gradeSearch').disabled = false;
+    if (document.getElementById('u_promoStart')) document.getElementById('u_promoStart').value = '';
+    if (document.getElementById('u_promoEnd')) document.getElementById('u_promoEnd').value = '';
+    togglePromoDateBox();
     document.getElementById('u_bizNum').value = '';
     document.getElementById('u_ceoName').value = '';
     document.getElementById('u_bizType').value = '';
@@ -5951,6 +6250,10 @@ function selectPartner(id) {
     document.getElementById('u_id').value = partner.id;
     if (document.getElementById('u_id_pub')) document.getElementById('u_id_pub').value = partner.id;
     document.getElementById('gradeSearch').value = partner.grade;
+    const pPromo = (MASTER.partnerPromos || {})[partner.id] || {};
+    if (document.getElementById('u_promoStart')) document.getElementById('u_promoStart').value = pPromo.startDate || '';
+    if (document.getElementById('u_promoEnd')) document.getElementById('u_promoEnd').value = pPromo.endDate || '';
+    togglePromoDateBox();
     document.getElementById('u_bizNum').value = partner.biz_num || partner.bizNum || '';
     document.getElementById('u_ceoName').value = partner.ceo_name || partner.ceoName || '';
     const storedBizType = partner.biz_type || partner.bizType || '';
@@ -6105,11 +6408,21 @@ async function savePartnerData() {
         MASTER.partners.push(partnerData);
     }
 
-    // 온라인 master_config에 파트너사 세금계산서 이메일 맵 실시간 동기화
+    // 온라인 master_config에 파트너사 세금계산서 이메일 & 프로모션 기간 맵 실시간 동기화
     MASTER.partnerTaxEmails = MASTER.partnerTaxEmails || {};
     MASTER.partnerTaxEmails[id] = taxEmail;
+    if (role !== 'publisher') {
+        MASTER.partnerPromos = MASTER.partnerPromos || {};
+        const pStart = document.getElementById('u_promoStart')?.value || '';
+        const pEnd = document.getElementById('u_promoEnd')?.value || '';
+        if (pStart || pEnd) {
+            MASTER.partnerPromos[id] = { startDate: pStart, endDate: pEnd };
+        } else {
+            delete MASTER.partnerPromos[id];
+        }
+    }
 
-    saveMasterDataSilent();
+    await saveMasterDataSilent();
     renderPartners();
     currentBizFileData = null;
     if (currentUserRole === 'publisher') {
