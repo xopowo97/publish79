@@ -1271,7 +1271,10 @@ function renderPrice() {
 
         container.innerHTML = groups.map(g => `
             <div class="bg-white p-3 border rounded-xl flex flex-col gap-2">
-                <div class="text-[11px] font-black text-sky-700 bg-sky-50 px-2 py-1 rounded-md w-fit">${g.title}</div>
+                <div class="flex items-center justify-between gap-2">
+                    <div class="text-[11px] font-black text-sky-700 bg-sky-50 px-2 py-1 rounded-md w-fit">${g.title}</div>
+                    ${g.title === '표지날개' ? `<button type="button" onclick="addCommonWingItem()" class="text-[10px] font-bold text-sky-600 hover:text-sky-800 bg-sky-50 hover:bg-sky-100 px-2 py-0.5 rounded border border-sky-200 transition-all">+ 추가</button>` : ''}
+                </div>
                 <div class="space-y-1.5">
                     ${(g.items || []).map(item => `
                         <div class="flex items-center justify-between">
@@ -1288,6 +1291,24 @@ function renderPrice() {
     };
     renderCommonGrid('price-sheet-common-grid', 'sheet');
     renderCommonGrid('price-roll-common-grid', 'roll');
+
+    // 공통가공 표지날개 항목 추가 헬퍼
+    if (typeof window.addCommonWingItem !== 'function') {
+        window.addCommonWingItem = function() {
+            const name = prompt("추가할 표지날개 항목명을 입력하세요 (예: 없음)");
+            if (!name) return;
+            const trimmed = name.trim();
+            if (!trimmed) return;
+            if (!Array.isArray(MASTER.wing)) MASTER.wing = ['날개 있음', '날개 없음'];
+            if (MASTER.wing.includes(trimmed)) {
+                return alert(`이미 [${trimmed}] 항목이 존재합니다.`);
+            }
+            MASTER.wing.push(trimmed);
+            renderSpec();
+            renderPrice();
+            saveMasterDataSilent();
+        };
+    }
 
     const rollContainers = document.getElementById('price-roll-containers');
     if (rollContainers) {
@@ -1610,6 +1631,8 @@ function showPage(p, isEdit = false) {
             document.getElementById('gradeSearch').disabled = false;
         }
         renderPartners();
+        // 파트너사 관리 재진입 시 최신 DB 값을 조용히 동기화 (신규 가입/수정 정보 즉시 반영)
+        syncLatestPartnersFromServer(true);
     }
     if (p === 'order') {
         renderOrder();
@@ -2215,9 +2238,9 @@ function sync() {
                 }
             }
 
-            // 1. 표지 관련 비용 (날개 유무에 따른 연속지 슬라이딩 단가 유지 - Hybrid)
+            // 1. 표지 관련 비용 (날개 유무에 따른 연속지 슬라이딩 단가 유지 - Hybrid, '없음'은 0원)
             const wingVal = document.getElementById('ord-wing')?.value;
-            let coverCost = (wingVal === '날개 있음') ? bracket.wo : bracket.wx;
+            let coverCost = (wingVal === '없음') ? 0 : ((wingVal === '날개 있음') ? bracket.wo : bracket.wx);
             each += coverCost;
             addLog(`표지 인쇄 (${wingVal})`, coverCost);
 
@@ -4592,6 +4615,44 @@ function applyRoleVisibility() {
 
 function liveFilterTable() {
     renderSettlementTable();
+}
+
+// 실시간 Supabase 파트너사 데이터 동기화 함수
+async function syncLatestPartnersFromServer(silent = true) {
+    try {
+        const currentUserRole = sessionStorage.getItem('userRole') || '';
+        const { data, error } = await _supabase.from('partners').select('*');
+        if (error) throw error;
+
+        if (data) {
+            MASTER.partners = data.map(p => {
+                const partnerObj = { ...p };
+                if (currentUserRole !== 'admin') {
+                    delete partnerObj.password;
+                    delete partnerObj.pw;
+                } else {
+                    partnerObj.password = p.pw || p.password || '1234';
+                }
+                return partnerObj;
+            });
+
+            if (MASTER.partnerTaxEmails) {
+                MASTER.partners.forEach(p => {
+                    if (MASTER.partnerTaxEmails[p.id]) {
+                        p.tax_email = MASTER.partnerTaxEmails[p.id];
+                        p.taxEmail = p.tax_email;
+                    }
+                });
+            }
+
+            if (document.getElementById('page-partner')?.classList.contains('active')) {
+                renderPartners();
+            }
+            if (!silent) console.log("파트너사 DB 동기화 완료:", MASTER.partners.length);
+        }
+    } catch (e) {
+        console.warn("파트너사 DB 동기화 실패:", e);
+    }
 }
 
 // 실시간 Supabase 주문 데이터 동기화 공통 함수 (with 로딩 애니메이션 피드백)
