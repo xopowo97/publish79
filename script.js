@@ -3028,7 +3028,7 @@ function renderTrackingRow(dIdx, tIdx, data) {
                 <option value="퀵 (1톤 트럭)" ${data.courier === '퀵 (1톤 트럭)' ? 'selected' : ''}>퀵 (1톤 트럭)</option>
             </select>
             <input type="text" class="t-code input-pptx py-1.5 text-[11px] flex-1" value="${data.code || ''}" placeholder="${placeholderText}" ${!isCanEditTracking ? 'readonly' : ''}>
-            <input type="number" class="t-box input-pptx py-1.5 text-[11px] w-16" value="${data.box || ''}" placeholder="박스수" ${!isCanEditTracking ? 'readonly' : ''}>
+            <input type="number" class="t-box input-pptx py-1.5 text-[11px] w-16" value="${data.box !== undefined && data.box !== '' ? data.box : 1}" placeholder="박스수" ${!isCanEditTracking ? 'readonly' : ''}>
             <input type="number" class="t-cost input-pptx py-1.5 text-[11px] w-24" value="${data.cost || ''}" placeholder="배송비(원)" ${!isCanEditTracking ? 'readonly' : ''}>
             ${isCanEditTracking ? `<button onclick="this.closest('.tracking-row-item').remove()" class="text-slate-300 hover:text-red-400"><i data-lucide="x" class="w-4 h-4"></i></button>` : ''}
         </div>
@@ -3062,7 +3062,7 @@ async function saveTrackingNumbers(id) {
                 box: row.querySelector('.t-box').value.trim(),
                 cost: cost
             };
-        }).filter(t => t.code !== '' || t.cost > 0 || t.box !== '');
+        }).filter(t => t.code !== '' || t.cost > 0 || parseInt(t.box, 10) > 1 || t.courier === '직접배송' || (t.courier && t.courier.startsWith('퀵')));
 
         // 하위 호환성을 위해 첫 번째 송장번호 저장
         d.trackingNum = d.trackingList.length > 0 ? d.trackingList[0].code : '';
@@ -4903,6 +4903,12 @@ function applyRoleVisibility() {
             }
         }
     });
+
+    // 출판사용 매뉴얼 다운로드 버튼은 인쇄소(printer, printer_worker) 계정에서 숨김
+    const manualBtn = document.getElementById('btn-download-manual');
+    if (manualBtn) {
+        manualBtn.style.display = (role === 'printer' || role === 'printer_worker') ? 'none' : 'flex';
+    }
 
     if (window.lucide) lucide.createIcons();
 
