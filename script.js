@@ -1271,11 +1271,20 @@ function renderPrice() {
 
         container.innerHTML = groups.map(g => `
             <div class="bg-white p-3 border rounded-xl flex flex-col gap-2">
-                <div class="text-[11px] font-black text-sky-700 bg-sky-50 px-2 py-1 rounded-md w-fit">${g.title}</div>
+                <div class="flex items-center justify-between gap-2">
+                    <div class="text-[11px] font-black text-sky-700 bg-sky-50 px-2 py-1 rounded-md w-fit">${g.title}</div>
+                    ${g.title === '표지날개' ? `<button type="button" onclick="addCommonWingItem()" class="text-[10px] font-bold text-sky-600 hover:text-sky-800 bg-sky-50 hover:bg-sky-100 px-2 py-0.5 rounded border border-sky-200 transition-all">+ 추가</button>` : ''}
+                </div>
                 <div class="space-y-1.5">
                     ${(g.items || []).map(item => `
-                        <div class="flex items-center justify-between">
-                            <span class="text-[11px] font-bold text-slate-600 truncate mr-1">${item}</span>
+                        <div class="flex items-center justify-between gap-1">
+                            <div class="flex items-center gap-1 min-w-0">
+                                <span class="text-[11px] font-bold text-slate-600 truncate">${item}</span>
+                                ${g.title === '표지날개' && !['날개 있음', '날개 없음'].includes(item) ? `
+                                    <button type="button" onclick="renameCommonWingItem('${item.replace(/'/g, "\\'")}')" title="항목명 수정" class="text-[10px] text-slate-400 hover:text-sky-600 px-0.5">✎</button>
+                                    <button type="button" onclick="removeCommonWingItem('${item.replace(/'/g, "\\'")}')" title="항목 삭제" class="text-[10px] text-slate-400 hover:text-rose-500 px-0.5">×</button>
+                                ` : ''}
+                            </div>
                             <div class="flex items-center gap-1 shrink-0">
                                 <input class="price-input-small w-16 text-right font-bold text-emerald-600" value="${targetMap[g.title + '_' + item] || 0}" oninput="syncCommonData('${mode}', '${g.title}', '${item}', this.value)">
                                 <span class="text-[9px] text-slate-400">원</span>
@@ -1288,6 +1297,67 @@ function renderPrice() {
     };
     renderCommonGrid('price-sheet-common-grid', 'sheet');
     renderCommonGrid('price-roll-common-grid', 'roll');
+
+    // 공통가공 표지날개 항목 추가/수정/삭제 헬퍼
+    if (typeof window.addCommonWingItem !== 'function') {
+        window.addCommonWingItem = function() {
+            const name = prompt("추가할 표지날개 항목명을 입력하세요 (예: 표지입고, 없음)");
+            if (!name) return;
+            const trimmed = name.trim();
+            if (!trimmed) return;
+            if (!Array.isArray(MASTER.wing)) MASTER.wing = ['날개 있음', '날개 없음'];
+            if (MASTER.wing.includes(trimmed)) {
+                return alert(`이미 [${trimmed}] 항목이 존재합니다.`);
+            }
+            MASTER.wing.push(trimmed);
+            renderSpec();
+            renderPrice();
+            saveMasterDataSilent();
+        };
+    }
+    if (typeof window.renameCommonWingItem !== 'function') {
+        window.renameCommonWingItem = function(oldName) {
+            const next = prompt("수정할 항목명을 입력하세요:", oldName);
+            if (!next) return;
+            const trimmed = next.trim();
+            if (!trimmed || trimmed === oldName) return;
+            if (!Array.isArray(MASTER.wing)) return;
+            if (MASTER.wing.includes(trimmed)) {
+                return alert(`이미 [${trimmed}] 항목이 존재합니다.`);
+            }
+            const idx = MASTER.wing.indexOf(oldName);
+            if (idx === -1) return;
+            MASTER.wing[idx] = trimmed;
+
+            // 기존 등급별 공통단가 키도 새 항목명으로 이관
+            const oldKey = '표지날개_' + oldName;
+            const newKey = '표지날개_' + trimmed;
+            Object.values(MASTER.pricesByGrade || {}).forEach(pd => {
+                if (pd.sheetCommons && pd.sheetCommons[oldKey] !== undefined) {
+                    pd.sheetCommons[newKey] = pd.sheetCommons[oldKey];
+                    delete pd.sheetCommons[oldKey];
+                }
+                if (pd.rollCommons && pd.rollCommons[oldKey] !== undefined) {
+                    pd.rollCommons[newKey] = pd.rollCommons[oldKey];
+                    delete pd.rollCommons[oldKey];
+                }
+            });
+
+            renderSpec();
+            renderPrice();
+            saveMasterDataSilent();
+        };
+    }
+    if (typeof window.removeCommonWingItem !== 'function') {
+        window.removeCommonWingItem = function(name) {
+            if (!confirm(`[${name}] 항목을 삭제하시겠습니까?`)) return;
+            if (!Array.isArray(MASTER.wing)) return;
+            MASTER.wing = MASTER.wing.filter(w => w !== name);
+            renderSpec();
+            renderPrice();
+            saveMasterDataSilent();
+        };
+    }
 
     const rollContainers = document.getElementById('price-roll-containers');
     if (rollContainers) {
@@ -1610,6 +1680,8 @@ function showPage(p, isEdit = false) {
             document.getElementById('gradeSearch').disabled = false;
         }
         renderPartners();
+        // 파트너사 관리 재진입 시 최신 DB 값을 조용히 동기화 (신규 가입/수정 정보 즉시 반영)
+        syncLatestPartnersFromServer(true);
     }
     if (p === 'order') {
         renderOrder();
@@ -2215,9 +2287,10 @@ function sync() {
                 }
             }
 
-            // 1. 표지 관련 비용 (날개 유무에 따른 연속지 슬라이딩 단가 유지 - Hybrid)
-            const wingVal = document.getElementById('ord-wing')?.value;
-            let coverCost = (wingVal === '날개 있음') ? bracket.wo : bracket.wx;
+            // 1. 표지 관련 비용 (날개 유무에 따른 연속지 슬라이딩 단가 유지 - Hybrid, '없음'/'입고'/'사입'은 0원)
+            const wingVal = document.getElementById('ord-wing')?.value || '';
+            const isNoWingCover = (wingVal === '없음' || wingVal.includes('입고') || wingVal.includes('사입'));
+            let coverCost = isNoWingCover ? 0 : ((wingVal === '날개 있음') ? bracket.wo : bracket.wx);
             each += coverCost;
             addLog(`표지 인쇄 (${wingVal})`, coverCost);
 
@@ -4592,6 +4665,44 @@ function applyRoleVisibility() {
 
 function liveFilterTable() {
     renderSettlementTable();
+}
+
+// 실시간 Supabase 파트너사 데이터 동기화 함수
+async function syncLatestPartnersFromServer(silent = true) {
+    try {
+        const currentUserRole = sessionStorage.getItem('userRole') || '';
+        const { data, error } = await _supabase.from('partners').select('*');
+        if (error) throw error;
+
+        if (data) {
+            MASTER.partners = data.map(p => {
+                const partnerObj = { ...p };
+                if (currentUserRole !== 'admin') {
+                    delete partnerObj.password;
+                    delete partnerObj.pw;
+                } else {
+                    partnerObj.password = p.pw || p.password || '1234';
+                }
+                return partnerObj;
+            });
+
+            if (MASTER.partnerTaxEmails) {
+                MASTER.partners.forEach(p => {
+                    if (MASTER.partnerTaxEmails[p.id]) {
+                        p.tax_email = MASTER.partnerTaxEmails[p.id];
+                        p.taxEmail = p.tax_email;
+                    }
+                });
+            }
+
+            if (document.getElementById('page-partner')?.classList.contains('active')) {
+                renderPartners();
+            }
+            if (!silent) console.log("파트너사 DB 동기화 완료:", MASTER.partners.length);
+        }
+    } catch (e) {
+        console.warn("파트너사 DB 동기화 실패:", e);
+    }
 }
 
 // 실시간 Supabase 주문 데이터 동기화 공통 함수 (with 로딩 애니메이션 피드백)
