@@ -652,6 +652,7 @@
                                                 class="text-[10px] font-normal text-slate-300 ml-1">배송비: 별도(배송 후
                                                 확정)</span>
                                         </div>
+                                        <div id="promo-compare-box" class="hidden mb-1 text-right"></div>
                                         <div class="text-3xl sm:text-5xl font-black text-sky-400 italic tracking-tight">₩ <span
                                                 id="r-total">0</span>원
                                         </div>
@@ -937,9 +938,28 @@
                                                         style="color:#0284c7;">(단가
                                                         관리 모듈 연동용)</small></label>
                                                 <div class="grade-search-wrapper-partner">
-                                                    <select id="gradeSearch" class="grade-input-partner">
+                                                    <select id="gradeSearch" class="grade-input-partner" onchange="togglePromoDateBox()">
                                                         <!-- MASTER.grades 데이터로 동적 생성됩니다 -->
                                                     </select>
+                                                </div>
+                                                <div id="partner-promo-container" class="hidden" style="margin-top:12px; padding:12px; background:#f0fdf4; border:1px solid #bbf7d0; border-radius:10px;">
+                                                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                                                        <span style="font-size:12px; font-weight:800; color:#15803d;">🎉 프로모션 적용 기간 (30일 관리)</span>
+                                                        <button type="button" onclick="setPromo30Days()" style="background:#16a34a; color:#fff; border:none; border-radius:6px; padding:4px 10px; font-size:11px; font-weight:700; cursor:pointer;">오늘부터 30일 자동설정</button>
+                                                    </div>
+                                                    <div class="grid-2-partner" style="gap:10px;">
+                                                        <div>
+                                                            <label style="font-size:11px; color:#166534; font-weight:700; display:block; margin-bottom:4px;">프로모션 시작일</label>
+                                                            <input type="date" id="u_promoStart" class="input-partner" style="background:#fff;">
+                                                        </div>
+                                                        <div>
+                                                            <label style="font-size:11px; color:#166534; font-weight:700; display:block; margin-bottom:4px;">프로모션 만료일</label>
+                                                            <input type="date" id="u_promoEnd" class="input-partner" style="background:#fff;">
+                                                        </div>
+                                                    </div>
+                                                    <div style="font-size:11px; color:#15803d; margin-top:6px;">
+                                                        ※ 출판사 로그인 시 남은 기간(D-Day) 팝업이 안내되며, 만료 시 관리자 로그인 때 전환 알림이 표시됩니다.
+                                                    </div>
                                                 </div>
                                                 <span style="font-size:11px; color:#64748b; margin-top:5px;">
                                                     ※ [단가 관리 모듈]에서 생성한 등급들이 자동으로 목록에 나타납니다.
