@@ -2568,9 +2568,51 @@ function setPromo30Days() {
     if (endEl) endEl.value = fmt(end);
 }
 
+// 프로모션 전용 깔끔한 모달 팝업 (기존 alert와 충돌 방지, erp.html 무변경)
+function showPromoPopupModal(title, bodyHtml, isWarning = false) {
+    const existing = document.getElementById('promo-dday-modal');
+    if (existing) existing.remove();
+
+    const accentBg = isWarning ? '#fef2f2' : '#f0fdf4';
+    const accentBorder = isWarning ? '#fecaca' : '#bbf7d0';
+    const accentText = isWarning ? '#b91c1c' : '#15803d';
+    const btnBg = isWarning ? '#dc2626' : '#16a34a';
+
+    const modal = document.createElement('div');
+    modal.id = 'promo-dday-modal';
+    modal.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(15,23,42,0.55);display:flex;align-items:center;justify-content:center;padding:16px;';
+    modal.innerHTML = `
+        <div style="background:#fff;border-radius:18px;max-width:440px;width:100%;overflow:hidden;box-shadow:0 25px 50px -12px rgba(0,0,0,0.35);border:1px solid #e2e8f0;font-family:inherit;">
+            <div style="background:${accentBg};border-bottom:1px solid ${accentBorder};padding:18px 22px;display:flex;align-items:center;justify-content:space-between;">
+                <div style="font-size:15px;font-weight:900;color:${accentText};">${title}</div>
+                <button type="button" onclick="document.getElementById('promo-dday-modal')?.remove()" style="border:none;background:none;font-size:18px;color:#64748b;cursor:pointer;line-height:1;">×</button>
+            </div>
+            <div style="padding:20px 22px;font-size:13.5px;line-height:1.65;color:#334155;">
+                ${bodyHtml}
+            </div>
+            <div style="padding:0 22px 18px;text-align:right;">
+                <button type="button" onclick="document.getElementById('promo-dday-modal')?.remove()" style="background:${btnBg};color:#fff;border:none;border-radius:10px;padding:9px 22px;font-size:13px;font-weight:800;cursor:pointer;">확인</button>
+            </div>
+        </div>
+    `;
+    document.body.appendChild(modal);
+}
+
 // 출판사 로그인 D-Day 팝업 & 관리자 로그인 만료 알림 (로그인당 1회)
-function checkAndShowPromoNotification(role) {
+async function checkAndShowPromoNotification(role) {
     if (!role || sessionStorage.getItem('promoNotified') === 'true') return;
+
+    // 최신 partnerPromos가 메모리에 없으면 온라인 DB에서 1회 직접 조회
+    if (!MASTER.partnerPromos || Object.keys(MASTER.partnerPromos).length === 0) {
+        try {
+            const { data: cfg } = await _supabase.from('master_config').select('data').eq('id', 'config').maybeSingle();
+            const loaded = cfg?.data?.partnerPromos || cfg?.partnerPromos;
+            if (loaded) MASTER.partnerPromos = loaded;
+        } catch (e) {
+            console.warn("프로모션 기간 DB 조회 생략:", e);
+        }
+    }
+
     const promos = MASTER.partnerPromos || {};
 
     if (role === 'publisher') {
@@ -2588,11 +2630,27 @@ function checkAndShowPromoNotification(role) {
         sessionStorage.setItem('promoNotified', 'true');
         const pubName = profile.name || sessionStorage.getItem('userPubName') || '출판사';
         if (daysLeft > 0) {
-            alert(`🎉 [${pubName}] 첫 거래 20% 프로모션 적용 중!\n\n프로모션 기간이 ${daysLeft}일 남았습니다. (~${promoInfo.endDate})\n※ 기간 내 도서 종수 제한 없이 20% 할인이 적용됩니다.`);
+            showPromoPopupModal(
+                '🎉 첫 거래 20% 프로모션 적용 중!',
+                `<p style="margin:0 0 10px;"><strong>${pubName}</strong>님의 프로모션 기간이 <strong style="color:#16a34a;font-size:16px;">${daysLeft}일</strong> 남았습니다.</p>
+                 <p style="margin:0 0 8px;font-size:12.5px;color:#64748b;">적용 만료일: <strong>${promoInfo.endDate}</strong></p>
+                 <p style="margin:0;font-size:12.5px;color:#475569;">※ 기간 내 도서 종수 제한 없이 20% 특별 할인가가 자동 적용됩니다.</p>`,
+                false
+            );
         } else if (daysLeft === 0) {
-            alert(`🎉 [${pubName}] 첫 거래 20% 프로모션이 오늘(${promoInfo.endDate}) 마감됩니다!\n\n오늘까지 도서 종수 제한 없이 20% 할인이 적용됩니다.`);
+            showPromoPopupModal(
+                '🎉 프로모션 오늘 마감 안내',
+                `<p style="margin:0 0 10px;"><strong>${pubName}</strong>님의 첫 거래 20% 프로모션이 <strong>오늘(${promoInfo.endDate})</strong> 마감됩니다!</p>
+                 <p style="margin:0;font-size:12.5px;color:#475569;">오늘까지 도서 종수 제한 없이 20% 할인이 적용됩니다.</p>`,
+                false
+            );
         } else {
-            alert(`📢 [${pubName}] 첫 거래 30일 프로모션 기간이 종료되었습니다. (~${promoInfo.endDate})\n\n※ 50부 미만 디지털 낱장 인쇄는 상시 특별 할인가로 계속 이용 가능하며,\n연속지 단가 문의는 담당자(010-6426-5623)에게 연락해 주세요.`);
+            showPromoPopupModal(
+                '📢 첫 거래 30일 프로모션 종료 안내',
+                `<p style="margin:0 0 10px;"><strong>${pubName}</strong>님의 첫 거래 30일 프로모션 기간이 종료되었습니다. (만료일: ${promoInfo.endDate})</p>
+                 <p style="margin:0;font-size:12.5px;color:#475569;">※ 50부 미만 <strong>디지털 낱장 인쇄는 상시 특별 할인가</strong>로 계속 이용 가능하며, 연속지 단가 및 연장 문의는 담당자(010-6426-5623)에게 연락해 주세요.</p>`,
+                true
+            );
         }
     } else if (role === 'admin') {
         const expired = (MASTER.partners || []).filter(p => {
@@ -2605,8 +2663,14 @@ function checkAndShowPromoNotification(role) {
 
         if (expired.length > 0) {
             sessionStorage.setItem('promoNotified', 'true');
-            const listText = expired.map(p => `• ${p.name} (만료일: ${promos[p.id].endDate})`).join('\n');
-            alert(`⚠️ 프로모션 기간(30일)이 만료된 출판사가 ${expired.length}건 있습니다.\n\n${listText}\n\n[파트너사 관리]에서 일반등급(표준)으로 전환해 주세요.`);
+            const listHtml = expired.map(p => `<li style="margin-bottom:4px;"><strong>${p.name}</strong> (만료일: ${promos[p.id].endDate})</li>`).join('');
+            showPromoPopupModal(
+                `⚠️ 프로모션 만료 출판사 알림 (${expired.length}건)`,
+                `<p style="margin:0 0 10px;">프로모션 기간(30일)이 만료된 출판사가 있습니다.</p>
+                 <ul style="margin:0 0 12px;padding-left:18px;color:#b91c1c;">${listHtml}</ul>
+                 <p style="margin:0;font-size:12.5px;color:#475569;">[파트너사 관리]에서 일반등급(표준)으로 전환하거나 만료일을 연장해 주세요.</p>`,
+                true
+            );
         }
     }
 }
@@ -6358,7 +6422,7 @@ async function savePartnerData() {
         }
     }
 
-    saveMasterDataSilent();
+    await saveMasterDataSilent();
     renderPartners();
     currentBizFileData = null;
     if (currentUserRole === 'publisher') {
